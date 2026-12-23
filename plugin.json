@@ -1,0 +1,7 @@
+{
+  "name": "snow",
+  "version": "0.2.0",
+  "description": "Snow falls behind the Claude Code terminal UI. Type /snow to turn it on or off.",
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
