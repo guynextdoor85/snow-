@@ -1,7 +1,46 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register, Timer } from 'claude-code'
+
+import { createField, FPS, paint, step } from './sim'
+import type { Field } from './sim'
 
 const isOn = atom({ plugin: 'snow', key: 'isOn' } as const, true)
+const KEY = 'snow'
+
+// One snow field per place it's drawn: the fullscreen underlay, or the band on the main screen.
+const fields = new Map<string, Field>()
+let timer: Timer | undefined
+let isBusy = false
+
+const tick = async ($: EngineInterface) => {
+  if (isBusy) return // a slow frame: skip this one rather than queue them
+  isBusy = true
+  try {
+    for (const [requestId, field] of fields) {
+      step(field)
+      const { deny } = await $.ui.blit({ requestId, key: KEY, columns: field.columns, rows: field.rows, cells: paint(field) })
+      if (deny) fields.delete(requestId) // unmounted: turned off, or the layout changed
+    }
+    if (fields.size === 0) {
+      timer?.cancel()
+      timer = undefined
+    }
+  } finally {
+    isBusy = false
+  }
+}
+
+const fieldFor = ($: EngineInterface, requestId: string, columns: number, rows: number) => {
+  const cols = Math.min(columns, 512)
+  const lines = Math.min(rows, 256)
+  let field = fields.get(requestId)
+  if (!field || field.columns !== cols || field.rows !== lines) {
+    field = createField(cols, lines)
+    fields.set(requestId, field)
+  }
+  timer ??= $.clock.every(Math.round(1000 / FPS), () => void tick($))
+  return field
+}
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -21,8 +60,9 @@ export const register: Register = on => {
   // Fullscreen layout: snow over the whole window, showing only through blank cells.
   on('ui.render', { component: 'Underlay' }, async ($, e, next) => {
     if (e.plugin !== 'snow' || e.surface !== 'terminal' || !(await read($, isOn))) return next(e)
-    const { Client } = $.ui.resolve(e)
-    return <Client key="snow" module="./snow.tsx" width="100%" height="100%" />
+    const field = fieldFor($, e.requestId, e.props.columns, e.props.rows)
+    const { Raster } = $.ui.resolve(e)
+    return <Raster key={KEY} columns={field.columns} rows={field.rows} cells={paint(field)} />
   })
 
   // Main-screen layout has no underlay: a short strip above the prompt instead.
@@ -31,7 +71,8 @@ export const register: Register = on => {
       return next(e)
     }
     if (!(await read($, isOn))) return next(e)
-    const { Client } = $.ui.resolve(e)
-    return <Client key="snow-strip" module="./snow.tsx" width="100%" height={3} />
+    const field = fieldFor($, e.requestId, e.viewport.columns, 3)
+    const { Raster } = $.ui.resolve(e)
+    return <Raster key={KEY} columns={field.columns} rows={field.rows} cells={paint(field)} />
   })
 }
